@@ -99,7 +99,7 @@ GRANT EXP_FULL_DATABASE TO リモートユーザー;
 
 ---
 
-## ORA-39213 — Metadata processing 失敗
+## ORA-39213 — Metadata processing is not available
 
 通常 ORA-39083 と併発。Dump ファイルが Oracle バージョン不整合または破損の可能性。
 
@@ -107,6 +107,63 @@ GRANT EXP_FULL_DATABASE TO リモートユーザー;
 # バージョン確認
 impdp system/pass DIRECTORY=imp_dir DUMPFILE=export.dmp SQLFILE=check.sql NOLOGFILE=Y
 ```
+
+**別の主因: XDB 未インストール / メタデータ用 XSL スタイルシート未ロード**。
+Data Pump のメタデータ処理は XDB(スタイルシート)に依存する。XE や軽量イメージで
+XDB を含まない場合、expdp/impdp のメタデータ操作が **ORA-39213** で失敗する
+(DATA_ONLY すら expdp のマスターテーブル生成でメタデータを使うため不可)。
+
+```sql
+-- スタイルシート再ロード(ファイルが存在すれば復旧)
+EXEC SYS.DBMS_METADATA_UTIL.LOAD_STYLESHEETS;
+-- XDB 登録確認 (無ければメタデータ Data Pump 不可)
+SELECT comp_id, status FROM dba_registry WHERE comp_id='XDB';
+-- ORA-31609: error loading file "kuaqtab.xsl" が出る = XSL ファイルもイメージに無い
+```
+
+> **Docker テスト環境の注意**: `gvenzl/oracle-xe:*-slim` は XDB を除去しているため
+> Data Pump のメタデータが動かない。DBMigrator の移行/検証には **完全版イメージ**
+> (`gvenzl/oracle-xe:11` 等) を使うこと。
+
+---
+
+## ORA-39002 (空 EXCLUDE/INCLUDE パス) — 11.2 でジョブ中止
+
+`impdp ... EXCLUDE=<path>` / `INCLUDE=<path>` に **dump 内で0件の object path** を
+指定すると、**Oracle 11.2 では ORA-39168(警告)ではなく ORA-39002(致命)でジョブ中止**する
+(12c 以降は警告に留まり中止しない)。
+
+例: `EXCLUDE=INDEX,REF_CONSTRAINT,TRIGGER,STATISTICS` で、対象スキーマに独立索引や
+収集済み統計が無いと INDEX/STATISTICS パスが0件 → 11.2 で ORA-39002。
+
+| 状況 | 対処 |
+|------|------|
+| 移行先 11.2 | 存在する object path のみを EXCLUDE/INCLUDE に指定する |
+| DBMigrator phased | `06_import_data.sh` が「空パスを自動除去して再試行」で自己修復 (BUG-0052) |
+
+---
+
+## ORA-39094 — Parallel execution not supported in this database edition
+
+`PARALLEL>1` は **Enterprise Edition 専用**。Express(XE)/Standard(SE) 移行先で
+`impdp/expdp PARALLEL=N (N>1)` を指定すると本エラーでジョブ失敗。
+
+| 対処 | 内容 |
+|------|------|
+| 手動 | `PARALLEL=1` を指定 |
+| DBMigrator | `06_import_data.sh` が ORA-39094 検出時に PARALLEL=1 へ縮退して再試行 (BUG-0054) |
+
+---
+
+## ORA-00439 — feature not enabled: Dump File Encryption
+
+Data Pump のダンプ暗号化 (`ENCRYPTION`/`ENCRYPTION_PASSWORD`) は
+**Enterprise Edition + Advanced Security Option 専用**。XE/SE では本エラーで expdp が失敗する。
+
+| 対処 | 内容 |
+|------|------|
+| XE/SE | 暗号化を使わない (`DATAPUMP_ENCRYPTION=false`)。ネットワーク/ディスク層で別途保護 |
+| 要暗号化 | EE + Advanced Security Option を用意する |
 
 ---
 
